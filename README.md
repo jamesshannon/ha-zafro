@@ -10,6 +10,12 @@ intention of proposing it for core once it has run against more than one model.
 All protocol work lives in [`pyzafro`](https://github.com/jamesshannon/pyzafro); this
 repository is only the Home Assistant half.
 
+> [!WARNING]
+> **Home Assistant and the Zafro phone app cannot be connected at the same time.** Opening
+> the app disconnects Home Assistant, and when Home Assistant reconnects a few minutes
+> later, the app is disconnected instead. See
+> [Known limitations](#known-limitations).
+
 ## Supported devices
 
 Confirmed against a **90038EAC0-12K-ZAZ** 12,000 BTU window unit.
@@ -267,6 +273,23 @@ has genuinely stopped listing it — otherwise the next check would simply add i
 
 ## Known limitations
 
+- **Home Assistant and the phone app knock each other off the connection.** Since
+  December 2026 the Zafro cloud accepts only one connection identifier per account,
+  which is the phone app's own, and allows one connection with it at a time. So:
+  - Opening the app disconnects Home Assistant. Its entities go unavailable after a
+    minute, and Home Assistant cannot see or control the unit while the app has the
+    connection.
+  - Home Assistant waits two minutes before reconnecting, so you can use the app in the
+    meantime. When it does reconnect, the app is disconnected instead and may show the
+    unit as offline or stop responding until you reopen it.
+  - If the app takes the connection back, Home Assistant waits twice as long each time,
+    up to five minutes.
+
+  Using the app now and then is fine. Leaving it open in the foreground keeps Home
+  Assistant offline. The unit's remote and buttons are not affected, and changes made
+  with them show up in Home Assistant as usual. The same applies to two Home Assistant
+  installations on one account, or to running `pyzafro-diagnose` while Home Assistant is
+  connected.
 - **Schedules are not exposed.** The cloud stores them server-side; use Home Assistant
   automations instead.
 - **Heat mode is untested.** The protocol has a value for it; no unit that supports it
@@ -284,11 +307,17 @@ has genuinely stopped listing it — otherwise the next check would simply add i
 `zafro.nbrowan.com` over HTTPS and its broker on port 443. Check that Home Assistant has
 outbound access to both.
 
-**The connection drops every few seconds.** Two MQTT clients sharing an identifier evict
-each other in a loop. The integration generates a unique one at setup and never changes
-it, so this should not happen — but if you have restored a backup onto a second Home
-Assistant instance, both are now using the same identifier. Remove and re-add the
-integration on one of them.
+**Setup fails with "The MQTT broker refused the connection".** The cloud accepted your
+password but its broker refused the integration's connection. The message may say "bad
+user name or password", but that refers to credentials the cloud issues to the
+integration, not your password, so resetting it will not help. This happened in
+December 2026 when the cloud started accepting only one connection identifier, and was
+fixed in 1.5.0. If you see it on 1.5.0 or later, the cloud has changed again: please open
+an issue with a debug log.
+
+**Entities go unavailable, and the log mentions another client taking over the
+connection.** That is the phone app being opened. See
+[Known limitations](#known-limitations).
 
 **Entities are unavailable.** Either the device is unplugged or the cloud connection is
 down. Enable debug logging to tell which:

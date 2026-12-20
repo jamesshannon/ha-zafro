@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
@@ -22,7 +21,7 @@ from homeassistant.helpers.selector import (
 )
 from pyzafro import ZafroAuthError, ZafroClient, ZafroError
 
-from .const import CONF_CLIENT_ID, DOMAIN
+from .const import DOMAIN
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -73,9 +72,6 @@ class ZafroConfigFlow(ConfigFlow, domain=DOMAIN):
                     data={
                         CONF_EMAIL: email,
                         CONF_PASSWORD: user_input[CONF_PASSWORD],
-                        # Generated once, here, and never regenerated: the broker
-                        # evicts the older session when two clients share an id.
-                        CONF_CLIENT_ID: f"ha-{uuid4().hex[:12]}",
                     },
                 )
         return self.async_show_form(
@@ -134,14 +130,7 @@ class ZafroConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _async_validate(self, email: str, password: str) -> dict[str, str]:
         """Log in once to check the credentials. Returns form errors, if any."""
-        client = ZafroClient(
-            async_get_clientsession(self.hass),
-            email,
-            password,
-            # Throwaway: a validation login never opens an MQTT connection, so this
-            # id is never used on the wire.
-            client_id=f"ha-validate-{uuid4().hex[:8]}",
-        )
+        client = ZafroClient(async_get_clientsession(self.hass), email, password)
         try:
             await client.async_authenticate()
         except ZafroAuthError:

@@ -9,7 +9,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pyzafro import ZafroAuthError, ZafroConnectionError
 
-from custom_components.zafro.const import CONF_CLIENT_ID, DOMAIN
+from custom_components.zafro.const import DOMAIN
 
 from .conftest import FakeClient
 
@@ -29,8 +29,10 @@ async def test_user_flow(hass: HomeAssistant, fake_client: FakeClient) -> None:
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "User@Example.com"
     assert result["data"][CONF_EMAIL] == "User@Example.com"
-    # Generated here and never again: two clients sharing an id evict each other.
-    assert result["data"][CONF_CLIENT_ID].startswith("ha-")
+    # The broker refuses any id but the one the library derives, so none is stored,
+    # and validating credentials must not pass one either.
+    assert "client_id" not in result["data"]
+    assert all("client_id" not in kw for kw in fake_client.constructed_with)
     assert result["result"].unique_id == "user@example.com"
 
 
@@ -79,7 +81,7 @@ async def test_account_can_only_be_added_once(
     assert result["reason"] == "already_configured"
 
 
-async def test_reauth_keeps_email_and_client_id(
+async def test_reauth_keeps_email(
     hass: HomeAssistant, fake_client: FakeClient, mock_config_entry: MockConfigEntry
 ) -> None:
     mock_config_entry.add_to_hass(hass)
@@ -93,7 +95,6 @@ async def test_reauth_keeps_email_and_client_id(
     assert result["reason"] == "reauth_successful"
     assert mock_config_entry.data[CONF_PASSWORD] == "new-password"
     assert mock_config_entry.data[CONF_EMAIL] == "user@example.com"
-    assert mock_config_entry.data[CONF_CLIENT_ID] == "ha-0123456789ab"
 
 
 async def test_reconfigure_rejects_a_different_account(

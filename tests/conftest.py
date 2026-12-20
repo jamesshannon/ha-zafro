@@ -7,6 +7,7 @@ for real and only the network is replaced.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Generator
 from typing import Any
 from unittest.mock import patch
@@ -17,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pyzafro import ZafroConnectionError, ZafroDevice
 
-from custom_components.zafro.const import CONF_CLIENT_ID, DOMAIN
+from custom_components.zafro.const import DOMAIN
 
 #: A real /device/list entry, flattened out of its room grouping.
 RAW_DEVICE: dict[str, Any] = {
@@ -116,6 +117,12 @@ class FakeClient:
         self.broker = FakeBroker()
         self.authenticate_error: Exception | None = None
         self.listen_error: Exception | None = None
+        #: When set, listen() raises `listen_error` only once this is set, standing
+        #: for a failure some time after setup rather than during it.
+        self.listen_gate: asyncio.Event | None = None
+        self.wait_connected_error: Exception | None = None
+        #: Keyword arguments of every construction, by the integration or its flow.
+        self.constructed_with: list[dict[str, Any]] = []
         self.enumerate_error: Exception | None = None
 
         self.raws: dict[str, dict[str, Any]] = {RAW_DEVICE["sn"]: dict(RAW_DEVICE)}
@@ -151,9 +158,12 @@ class FakeClient:
             device.close()
 
     async def async_wait_connected(self, timeout: float = 30.0) -> None:
-        return
+        if self.wait_connected_error is not None:
+            raise self.wait_connected_error
 
     async def listen(self) -> None:
+        if self.listen_gate is not None:
+            await self.listen_gate.wait()
         if self.listen_error is not None:
             raise self.listen_error
 
@@ -185,7 +195,8 @@ def mock_config_entry() -> MockConfigEntry:
         data={
             CONF_EMAIL: "user@example.com",
             CONF_PASSWORD: "hunter2",
-            CONF_CLIENT_ID: "ha-0123456789ab",
+            # What every entry made before 1.5.0 carries, and must not be used.
+            "client_id": "ha-0123456789ab",
         },
     )
 
@@ -194,9 +205,16 @@ def mock_config_entry() -> MockConfigEntry:
 def fake_client() -> Generator[FakeClient]:
     """Patch ZafroClient everywhere the integration constructs one."""
     client = FakeClient()
+
+    def _construct(*_args: Any, **kwargs: Any) -> FakeClient:
+        client.constructed_with.append(kwargs)
+        return client
+
     with (
-        patch("custom_components.zafro.ZafroClient", return_value=client),
-        patch("custom_components.zafro.config_flow.ZafroClient", return_value=client),
+        patch("custom_components.zafro.ZafroClient", side_effect=_construct),
+        patch(
+            "custom_components.zafro.config_flow.ZafroClient", side_effect=_construct
+        ),
     ):
         yield client
 

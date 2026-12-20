@@ -6,13 +6,14 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util.ssl import get_default_context
-from pyzafro import ZafroAuthError, ZafroClient, ZafroError
+from pyzafro import ZafroAuthError, ZafroBrokerRefusedError, ZafroClient, ZafroError
 
-from .const import CONF_CLIENT_ID, CONNECT_TIMEOUT, DOMAIN
+from .const import CONNECT_TIMEOUT, DOMAIN
 from .coordinator import ZafroCoordinator
 from .discovery import ZafroDiscovery
 
@@ -60,7 +61,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZafroConfigEntry) -> boo
         async_get_clientsession(hass),
         entry.data[CONF_EMAIL],
         entry.data[CONF_PASSWORD],
-        client_id=entry.data[CONF_CLIENT_ID],
+        # No client id: the broker accepts only the phone app's, which the library
+        # derives. Entries made before 1.5.0 still carry a "client_id" key; it is
+        # unused, and the broker would refuse it.
         # Home Assistant builds this once at startup, off the loop. Without it the
         # library reads the system trust store when the socket opens, which blocks.
         tls_context=get_default_context(),
@@ -82,6 +85,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZafroConfigEntry) -> boo
     )
     try:
         await client.async_wait_connected(CONNECT_TIMEOUT)
+    except ZafroAuthError as err:
+        # The listener logs in again for the broker credentials, so a password
+        # changed between the two calls above and now surfaces here.
+        raise ConfigEntryAuthFailed(err) from err
     except ZafroError as err:
         raise ConfigEntryNotReady(err) from err
 
@@ -132,12 +139,21 @@ async def _async_listen(
 ) -> None:
     """Run the transport, turning a credential failure into a reauth prompt.
 
-    The library retries transport errors itself and only lets ZafroAuthError escape,
-    because bad credentials are the one failure retrying cannot fix. The weekly token
-    expiry is refreshed internally and never reaches here.
+    The library retries transport errors itself and lets only two escape: bad
+    credentials, and a broker refusal no retry can change. The weekly token expiry is
+    refreshed internally and never reaches here.
+
+    A refusal while running reloads the entry, so setup's own retry schedule takes
+    over and the error shows on the integration card. During setup the same error
+    reaches async_setup_entry through async_wait_connected, which reports it.
     """
     try:
         await client.listen()
     except ZafroAuthError as err:
         _LOGGER.warning("Zafro credentials were rejected: %s", err)
         entry.async_start_reauth(hass)
+    except ZafroBrokerRefusedError as err:
+        if entry.state is not ConfigEntryState.LOADED:
+            return
+        _LOGGER.warning("%s; reloading to retry", err)
+        hass.config_entries.async_schedule_reload(entry.entry_id)
